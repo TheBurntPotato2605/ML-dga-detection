@@ -209,7 +209,4 @@ Reasons:
 5. **Extend the DGA n-gram corpus**: currently built only from the 25 train families; adding more
    diverse DGA samples (e.g. DGArchive) could sharpen the log-likelihood-ratio feature further.
 
-## Related
 
-This project sits in the **DNS / Threat Intelligence** space, separate from other projects in
-the portfolio (endpoint monitoring/Wazuh, email/AntiPhisher, SOAR automation).
