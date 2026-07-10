@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Large raw/processed data - not committed, see README for download/regeneration
+data/raw/*.csv
+data/raw/*.txt
+data/processed/*.csv
+
+# Large model binaries - RandomForest can be ~20-30MB, exceeds what's reasonable
+# to commit. xgboost.pkl and the n-gram/word scorers are small and kept in the repo.
+models/random_forest.pkl
+
+# OS
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
