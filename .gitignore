@@ -9,8 +9,11 @@ data/raw/*.csv
 data/raw/*.txt
 data/processed/*.csv
 
-# Large model binaries - RandomForest can be ~20-30MB, exceeds what's reasonable
-# to commit. xgboost.pkl and the n-gram/word scorers are small and kept in the repo.
+# Large model binary. As of v4, size is no longer a design constraint (RandomForest
+# uses max_depth=25/n_estimators=200 for best recall, expect 150-250MB) - it's
+# gitignored simply because a multi-hundred-MB binary shouldn't live in git history
+# regardless of whether it's under GitHub's 100MB hard limit. Run train.py to regenerate.
+# xgboost.pkl and the n-gram/word scorers are small and kept in the repo.
 models/random_forest.pkl
 
 # OS

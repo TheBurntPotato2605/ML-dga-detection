@@ -4,11 +4,11 @@
 
 | Metric | RandomForest | XGBoost |
 |---|---|---|
-| accuracy | 0.8665 | 0.8551 |
-| precision | 0.9464 | 0.9371 |
-| recall | 0.7769 | 0.7613 |
-| f1 | 0.8533 | 0.8401 |
-| fpr | 0.0440 | 0.0511 |
+| accuracy | 0.8425 | 0.8368 |
+| precision | 0.9465 | 0.9401 |
+| recall | 0.7259 | 0.7195 |
+| f1 | 0.8217 | 0.8151 |
+| fpr | 0.0410 | 0.0459 |
 
 ![Overall metrics comparison](chart_model_comparison_overall.png)
 

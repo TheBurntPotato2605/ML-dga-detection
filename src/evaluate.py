@@ -26,7 +26,7 @@ from pathlib import Path
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from features import NgramScorer, WordSegmenter, extract_features_batch, FEATURE_NAMES
+from features import NgramScorer, WordSegmenter, WordPairScorer, extract_features_batch, FEATURE_NAMES
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = BASE_DIR / "data" / "processed"
@@ -158,11 +158,15 @@ def plot_family_distribution(test_full: pd.DataFrame):
 
 
 def evaluate_one_model(model, bigram_natural, trigram_natural, bigram_dga, trigram_dga,
-                        word_segmenter, test_balanced, test_full):
+                        word_segmenter, test_balanced, test_full,
+                        bigram_dga_wordlist=None, trigram_dga_wordlist=None,
+                        word_pair_natural=None, word_pair_dga_wordlist=None):
     """Returns (metrics, cm, breakdown_df, legit_fpr) for one model."""
     feats = extract_features_batch(
         test_balanced["domain"].tolist(), bigram_natural, trigram_natural,
-        bigram_dga, trigram_dga, word_segmenter
+        bigram_dga, trigram_dga, word_segmenter,
+        bigram_dga_wordlist, trigram_dga_wordlist,
+        word_pair_natural, word_pair_dga_wordlist
     )
     X_test = pd.DataFrame(feats)[FEATURE_NAMES]
     y_test = test_balanced["label"]
@@ -171,7 +175,9 @@ def evaluate_one_model(model, bigram_natural, trigram_natural, bigram_dga, trigr
 
     feats_full = extract_features_batch(
         test_full["domain"].tolist(), bigram_natural, trigram_natural,
-        bigram_dga, trigram_dga, word_segmenter
+        bigram_dga, trigram_dga, word_segmenter,
+        bigram_dga_wordlist, trigram_dga_wordlist,
+        word_pair_natural, word_pair_dga_wordlist
     )
     X_full = pd.DataFrame(feats_full)[FEATURE_NAMES]
     pred_full = model.predict(X_full)
@@ -205,6 +211,22 @@ def main():
     trigram_dga = NgramScorer.load(MODELS_DIR / "trigram_dga_scorer.pkl")
     word_segmenter = WordSegmenter.load(MODELS_DIR / "word_segmenter.pkl")
 
+    wordlist_path = MODELS_DIR / "bigram_dga_wordlist_scorer.pkl"
+    if wordlist_path.exists():
+        bigram_dga_wordlist = NgramScorer.load(MODELS_DIR / "bigram_dga_wordlist_scorer.pkl")
+        trigram_dga_wordlist = NgramScorer.load(MODELS_DIR / "trigram_dga_wordlist_scorer.pkl")
+    else:
+        # Backward compatibility with v3 model artifacts (no wordlist scorer yet)
+        bigram_dga_wordlist, trigram_dga_wordlist = None, None
+
+    word_pair_path = MODELS_DIR / "word_pair_natural_scorer.pkl"
+    if word_pair_path.exists():
+        word_pair_natural = WordPairScorer.load(MODELS_DIR / "word_pair_natural_scorer.pkl")
+        word_pair_dga_wordlist = WordPairScorer.load(MODELS_DIR / "word_pair_dga_wordlist_scorer.pkl")
+    else:
+        # Backward compatibility with pre-"Option 1" model artifacts
+        word_pair_natural, word_pair_dga_wordlist = None, None
+
     print("Loading balanced test set (overall) and full test set (breakdown)...")
     test_balanced = pd.read_csv(PROCESSED_DIR / "test_balanced.csv")
     test_balanced = test_balanced.dropna(subset=["domain"]).reset_index(drop=True)
@@ -228,7 +250,9 @@ def main():
 
         metrics, cm, breakdown, legit_fpr = evaluate_one_model(
             model, bigram_natural, trigram_natural, bigram_dga, trigram_dga,
-            word_segmenter, test_balanced, test_full
+            word_segmenter, test_balanced, test_full,
+            bigram_dga_wordlist, trigram_dga_wordlist,
+            word_pair_natural, word_pair_dga_wordlist
         )
         for k, v in metrics.items():
             print(f"  {k:10s}: {v:.4f}")

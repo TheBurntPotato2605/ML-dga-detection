@@ -18,7 +18,7 @@ import pandas as pd
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from features import NgramScorer, WordSegmenter, extract_features, FEATURE_NAMES
+from features import NgramScorer, WordSegmenter, WordPairScorer, extract_features, FEATURE_NAMES
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = BASE_DIR / "models"
@@ -41,7 +41,23 @@ def load_artifacts(model_name: str):
     bigram_dga = NgramScorer.load(MODELS_DIR / "bigram_dga_scorer.pkl")
     trigram_dga = NgramScorer.load(MODELS_DIR / "trigram_dga_scorer.pkl")
     word_segmenter = WordSegmenter.load(MODELS_DIR / "word_segmenter.pkl")
-    return model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter
+
+    wordlist_path = MODELS_DIR / "bigram_dga_wordlist_scorer.pkl"
+    if wordlist_path.exists():
+        bigram_dga_wordlist = NgramScorer.load(MODELS_DIR / "bigram_dga_wordlist_scorer.pkl")
+        trigram_dga_wordlist = NgramScorer.load(MODELS_DIR / "trigram_dga_wordlist_scorer.pkl")
+    else:
+        bigram_dga_wordlist, trigram_dga_wordlist = None, None
+
+    word_pair_path = MODELS_DIR / "word_pair_natural_scorer.pkl"
+    if word_pair_path.exists():
+        word_pair_natural = WordPairScorer.load(MODELS_DIR / "word_pair_natural_scorer.pkl")
+        word_pair_dga_wordlist = WordPairScorer.load(MODELS_DIR / "word_pair_dga_wordlist_scorer.pkl")
+    else:
+        word_pair_natural, word_pair_dga_wordlist = None, None
+
+    return (model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter,
+            bigram_dga_wordlist, trigram_dga_wordlist, word_pair_natural, word_pair_dga_wordlist)
 
 
 def explain(feat: dict, proba_dga: float) -> list:
@@ -69,14 +85,39 @@ def explain(feat: dict, proba_dga: float) -> list:
         else:
             reasons.append(f"built from {feat['word_count']} recognizable English words "
                             f"({feat['word_covered_ratio']*100:.0f}% coverage), consistent with a legitimate domain")
+    if "trigram_wordlist_llr" in feat and feat["trigram_wordlist_llr"] > 0.3:
+        reasons.append(f"word-pairing pattern matches known dictionary-based DGA families "
+                        f"much more than natural language (wordlist log-likelihood-ratio "
+                        f"{feat['trigram_wordlist_llr']:.2f})")
+    if feat.get("is_punycode", 0) >= 1.0:
+        reasons.append("punycode/IDN-encoded domain (xn-- prefix) - character statistics differ from "
+                        "both English and typical DGA output, treat this prediction with extra caution")
+    if feat.get("hex_ratio", 0) > 0.85 and feat["length"] <= 16:
+        reasons.append(f"short, almost entirely hexadecimal string ({feat['hex_ratio']*100:.0f}% hex "
+                        f"characters) - resembles both hash-based DGA and legitimate CDN/API subdomains, "
+                        f"a known hard case for lexical features alone")
+    if feat.get("hyphen_ratio", 0) > 0 and feat["word_covered_ratio"] > 0.4:
+        reasons.append("contains hyphen(s) alongside recognizable words - a pattern typical of "
+                        "human-registered multi-word domains, rarely seen in DGA output")
+    if feat.get("has_repeated_word", 0) >= 1.0:
+        reasons.append("contains the exact same word twice in a row - unusual for a human-chosen "
+                        "domain, a pattern sometimes used by dictionary-based DGA")
+    if feat.get("word_pair_llr", 0) > 0.5:
+        reasons.append(f"the specific words in this domain don't plausibly belong next to each other "
+                        f"the way they typically do in real domains (word-pair log-likelihood-ratio "
+                        f"{feat['word_pair_llr']:.2f})")
     if not reasons:
         reasons.append("all features fall within the normal range for legitimate domains")
     return reasons
 
 
-def predict_domain(domain: str, model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter):
+def predict_domain(domain: str, model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter,
+                    bigram_dga_wordlist=None, trigram_dga_wordlist=None,
+                    word_pair_natural=None, word_pair_dga_wordlist=None):
     name_part = strip_tld(domain)
-    feat = extract_features(name_part, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter)
+    feat = extract_features(name_part, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter,
+                             bigram_dga_wordlist, trigram_dga_wordlist,
+                             word_pair_natural, word_pair_dga_wordlist)
     X = pd.DataFrame([feat])[FEATURE_NAMES]
     proba_dga = model.predict_proba(X)[0][1]
     label = "DGA" if proba_dga >= 0.5 else "LEGIT"
@@ -97,10 +138,14 @@ def main():
                          help="Model to use (default: xgboost)")
     args = parser.parse_args()
 
-    model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter = load_artifacts(args.model)
+    (model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter,
+     bigram_dga_wordlist, trigram_dga_wordlist,
+     word_pair_natural, word_pair_dga_wordlist) = load_artifacts(args.model)
 
     for domain in args.domains:
-        result = predict_domain(domain, model, bigram_natural, trigram_natural, bigram_dga, trigram_dga, word_segmenter)
+        result = predict_domain(domain, model, bigram_natural, trigram_natural, bigram_dga, trigram_dga,
+                                 word_segmenter, bigram_dga_wordlist, trigram_dga_wordlist,
+                                 word_pair_natural, word_pair_dga_wordlist)
         print(f"\nDomain          : {result['domain']}")
         print(f"Analyzed part   : '{result['name_part_analyzed']}'")
         print(f"Prediction      : {result['prediction']}  (DGA probability = {result['proba_dga']:.2%})")

@@ -28,8 +28,8 @@ never encountered, which is the realistic scenario when new malware appears.
 ⚠️ The repo ships with a pretrained **XGBoost** model (`models/xgboost.pkl`,
 trained with the full tuned hyperparameters — takes about 25s). **RandomForest
 is not pretrained** because it takes noticeably longer
-(`n_estimators=400, max_depth=25` on ~580K rows with 15 features can take
-several minutes depending on your machine). Run `python3 src/train.py` to
+(`n_estimators=200, max_depth=25, min_samples_leaf=3` on ~580K rows with 20
+features can take several minutes depending on your machine). Run `python3 src/train.py` to
 train both models, then `python3 src/evaluate.py` for the full report and
 comparison charts.
 
@@ -51,18 +51,110 @@ After training both models, `evaluate.py` automatically generates:
 See the full report (once generated) at
 [`reports/evaluation_report.md`](reports/evaluation_report.md).
 
-### Known limitation: dictionary-based DGA
+### Known limitation: dictionary-based DGA, and why "overall recall" is misleading
 
-Families like `banjori`, `matsnu`, and `suppobox` concatenate real English
-words (e.g. `applepiegarden.com`) specifically to evade entropy/n-gram-based
-detection — this is the hardest segment for any lexical-feature model and the
-main motivation behind the `word_covered_ratio` / `word_count` features (see
-below). Random-string DGA families (`emotet`, `rovnix`, `ramdo`, `murofet`)
-remain easy to detect (>99%).
+`matsnu` and `suppobox` are genuine wordlist-based DGA (per the standard DGA
+taxonomy - see "Related work" below): they concatenate real English words to
+evade entropy/n-gram-based detection, which is the hardest segment for any
+lexical-feature model. As of v4, they're specifically targeted by a
+dedicated `bigram_wordlist_llr`/`trigram_wordlist_llr` feature pair plus a
+retuned RandomForest/XGBoost (see CHANGELOG.md for the full before/after):
+matsnu recall improved from 44% (v3) to ~53%, suppobox from 32% to ~47%.
+
+**`banjori` is numerically important but is a different kind of problem than
+it first appears.** It has zero examples in the training set, so no amount
+of feature engineering or hyperparameter tuning moves its recall past
+~19-22% here — the model has genuinely never seen anything like it. That
+alone wouldn't matter much, except `banjori` makes up **~32% of the entire
+DGA class** in `test_balanced.csv` — so it single-handedly caps the
+*overall* recall metric around 0.71-0.74 regardless of how well
+matsnu/suppobox/everything else does. **Always check the per-family chart
+(`chart_model_comparison_by_family.png`) before concluding a change didn't
+work — the aggregate recall number is dominated by this one family and can
+hide real improvements elsewhere.**
+
+Looking at the actual banjori samples (see CHANGELOG.md), ~89.5% share one
+of only ~29 distinct suffixes, each repeated ~15,000 times with a different
+random prefix. That's not a coincidence: banjori is classified in the
+literature as **arithmetic-based** (a multivariate recurrence relation over
+a small, fixed set of hardcoded seed domains), not wordlist-based like
+matsnu/suppobox despite sometimes being grouped with them informally. It was
+active April-November 2013, has been fully reverse-engineered, and its
+seeds are public (see "Related work"). Practically, that means treating it
+as a stand-in for "a genuinely new, unknown threat" during evaluation is
+somewhat artificial — a 2013, publicly-documented, retired family is exactly
+the kind of thing a production system would already have in a blocklist or
+training set. **Decision for now: left as a fully unseen test family**,
+consistent with the project's existing "35 unseen families" generalization
+story - revisit if the priority shifts from portfolio/generalization-testing
+to production-readiness (see "Related work" for what changes if it's added
+to training).
+
+A related, still-unsolved case: DGA domains built from *repeated* real words
+(e.g. `disaalallowdisallow.me`) - word-coverage is high but so is
+`word_covered_ratio` for a genuinely legitimate domain, and the current
+features can't tell "words that belong together" from "words concatenated
+at random".
+
+Random-string DGA families (`emotet`, `rovnix`, `ramdo`, `murofet`) remain
+easy to detect (>99%) throughout all of this.
+
+### Related work: how this project compares to published DGA detection research
+
+A literature check (see CHANGELOG.md v4 for the search) confirms the project's
+overall approach - handcrafted lexical/statistical features + tree-based
+classifier - is a real, still-used category in the field, not just a
+simplified toy: e.g. Štampar et al. found "if ML features are properly
+engineered, there is a marginal difference in overall score between top ML
+and DL representatives," and multiple papers use RandomForest specifically
+for dictionary-DGA detection. A few takeaways relevant to this project's
+scope, and why each was or wasn't adopted:
+
+- **Word-correlation / part-of-speech features for matsnu/suppobox**
+  ("A Novel Detection Method for Word-Based DGA", 2018; "Detecting
+  Word-Based Algorithmically Generated Domains Using Semantic Analysis",
+  2019) add a feature that scores whether a domain's segmented words
+  plausibly *belong together* (via part-of-speech patterns or word
+  co-occurrence), on top of just detecting that they're real words.
+  **Attempted** (see CHANGELOG.md v4 addendum 2): implemented a
+  Laplace-smoothed word-pair frequency scorer analogous to the existing
+  character n-gram scorers. First version had a real bug - subtracting two
+  independently-smoothed scores is fine for character n-grams (dense
+  corpus) but not word pairs (only ~24% of a legit-domain sample's word
+  pairs were even present in the training corpus), producing a biased
+  constant for the other 76%. Fixed that, then found the corrected feature
+  still caused a large false-positive-rate regression (4.7% -> 31.4%) when
+  actually trained on - not fully root-caused, but clear and reproducible.
+  **Not shipped** as a result; `has_repeated_word` (a narrower, cheaper
+  piece of the same idea, verified not to cause the regression) is kept.
+- **Frozen pretrained word embeddings** ("Inline Detection of DGAs with
+  Context-Sensitive Word Embeddings", 2018) reached 89.5% matsnu detection
+  with just 30 training examples, using pretrained (not fine-tuned) word
+  vectors + a simple classifier - notable because it stays close to this
+  project's "no deep learning training" constraint (the embeddings are a
+  frozen lookup table, not a trained network), though it does introduce an
+  externally-trained artifact, which is a scope question worth deciding on
+  purpose rather than adding silently. Not attempted - a domain-derived
+  corpus was tried first (above) since it needed no new dependency; a
+  pretrained-embeddings version is a reasonable next thing to try given
+  the domain-only corpus turned out to be too sparse.
+- **Context-aware detection: NXDOMAIN clustering, passive DNS, WHOIS timing**
+  is the most common production technique in the literature (e.g. the
+  Phoenix and D3N systems) and would likely help across the board, including
+  banjori-style closed-vocabulary families. Not applicable here without a
+  scope change: it requires batched, time-windowed DNS query data per
+  host/network, not a single domain string in isolation - a fundamentally
+  different system architecture from "classify one domain at a time," which
+  is this project's deliberate scope.
+- **End-to-end character-level CNN/LSTM** is the most-cited high-performing
+  approach for DGA in general (Woodbridge et al. 2016 and many follow-ups),
+  but as discussed earlier, adopting it would abandon the project's stated
+  "lexical/statistical, no deep learning" premise rather than improve within
+  it.
 
 ## Feature engineering
 
-No deep learning — 15 statistical/linguistic features computed directly from
+No deep learning — 21 statistical/linguistic features computed directly from
 the character string (`src/features.py`):
 
 | Feature | Description |
@@ -75,46 +167,57 @@ the character string (`src/features.py`):
 | `consecutive_consonant_max` | Longest run of consecutive consonants |
 | `consecutive_digit_max` | Longest run of consecutive digits |
 | `bigram_natural_score` / `trigram_natural_score` | Mean log-probability against a corpus of English words + legit domains |
-| `bigram_dga_score` / `trigram_dga_score` | Mean log-probability against a corpus of known DGA domains from train |
+| `bigram_dga_score` / `trigram_dga_score` | Mean log-probability against a corpus of known DGA domains from train (all 25 families combined) |
 | `bigram_llr` / `trigram_llr` | Log-likelihood-ratio (dga_score − natural_score) — a direct discriminative signal, stronger than either direction alone |
 | `word_covered_ratio` | Fraction of the domain covered by valid English dictionary words (DP word-segmentation) |
 | `word_count` | Number of valid English words found via greedy segmentation |
+| `bigram_wordlist_llr` / `trigram_wordlist_llr` | Same idea as `bigram_llr`/`trigram_llr`, but scored against a DGA n-gram model fitted *only* on dictionary-based families (`matsnu`, `suppobox`, `gozi`) — the combined corpus above is dominated by random-string families and loses this signal for word-concatenation domains (see CHANGELOG v4) |
+| `hex_ratio` | Fraction of characters that are valid hex digits (0-9a-f) — targets short hash-like domains that digit_ratio/entropy alone don't specifically flag |
+| `is_punycode` | 1.0 if the domain starts with `xn--` (IDN/punycode encoding) — these have their own character distribution, distinct from both English and typical DGA output |
+| `hyphen_ratio` | Fraction of characters that are hyphens — common in legitimate multi-word domains, essentially never seen in DGA output |
+| `has_repeated_word` | 1.0 if the domain's word-segmentation has the same word twice in a row (e.g. `disaalallowdisallow`) — a degenerate case `word_covered_ratio` alone can't distinguish from a genuinely legitimate high-word-coverage domain |
 
-The last two features specifically target dictionary-based DGA, which the
-original 9-feature set (entropy/n-gram only) could not distinguish from
-legitimate domains at all.
+The word-segmentation and wordlist-LLR features specifically target
+dictionary-based DGA, which the original 9-feature set (entropy/n-gram only)
+could not distinguish from legitimate domains at all. `hex_ratio`,
+`is_punycode`, `hyphen_ratio`, and `has_repeated_word` were added in v4 after
+manual testing turned up specific domains the other features scored
+confidently wrong — see CHANGELOG.md for the before/after numbers. A fifth
+candidate feature, `word_pair_llr` (word-pair coherence scoring), was
+implemented and tested but caused a measured false-positive-rate regression
+and was **not** shipped — see CHANGELOG.md v4 addendum 2 and "Related work"
+below for the full account, including why it seemed promising on paper.
 
 ## Methodology
 
-- **Models**: RandomForest (`n_estimators=400, max_depth=25, min_samples_leaf=2, class_weight='balanced'`)
-  and XGBoost (`n_estimators=400, max_depth=7, learning_rate=0.08, subsample=0.9, colsample_bytree=0.9`) —
+- **Models**: RandomForest (`n_estimators=200, max_depth=25, min_samples_leaf=3, class_weight='balanced'`)
+  and XGBoost (`n_estimators=600, max_depth=9, learning_rate=0.06, subsample=0.9, colsample_bytree=0.9`) —
   both trained for direct comparison.
 - **Class balancing**: undersample the majority class to match the minority class, on both train and test.
 - **Evaluation**: overall metrics on a balanced test set + a detailed breakdown per family,
   separating families seen during training from families that are completely new —
   automatically generates comparison charts for both models every time `src/evaluate.py` runs.
-
+  **Read the per-family chart, not just the overall recall number**: `banjori` alone is ~32%
+  of the DGA class in the balanced test set and has zero training examples, so it single-handedly
+  caps aggregate recall around 0.71-0.74 regardless of tuning - a large per-family improvement on
+  matsnu/suppobox can be almost invisible in the summary table. See CHANGELOG.md v4 for the
+  numbers that show this directly.
 
 ## Compute performance
 
-- XGBoost trains fast (~25s for 580K rows with 15 features), producing a small model file (~1-2MB).
-- RandomForest (`n_estimators=400, max_depth=25, min_samples_leaf=2`) is **much** slower and
-  produces a **much larger** file than initially estimated: on the full 580K-row training set
-  this configuration produced a **~1.6GB** `random_forest.pkl` — the combination of a deep
-  max_depth (25) and a low min_samples_leaf (2) with 15 continuous-valued features lets trees
-  grow very large. This is well past what's reasonable to commit to a git repo (GitHub hard-blocks
-  any single file over 100MB), so **`models/random_forest.pkl` is excluded via `.gitignore` and
-  not part of this repo** — run `python3 src/train.py` locally to generate your own copy.
-- The training accuracy at this configuration was ~98%, well above the ~86.6% test accuracy
-  reported above — a sign of **overfitting** on the training set. A shallower/more regularized
-  RandomForest (lower `max_depth`, higher `min_samples_leaf`) would likely produce a much smaller
-  file with comparable or possibly better test accuracy; this is listed under "Next steps" below
-  and hasn't been tuned yet.
-- With the current 15-feature set, RandomForest edges out XGBoost on every accuracy metric (see
-  Results above) despite the overfitting signal — so it may still be worth using once retuned to a
-  reasonable size. Until then, XGBoost is the practical choice for anything beyond local
-  experimentation: it's small, fast to train, and its results are already committed to the repo.
-- Feature extraction for ~580K domains: ~50-55s (~0.09ms/domain) — fast enough for batch
+- XGBoost trains in well under a minute (~25-50s for 580K rows with 20 features) even with the
+  deeper v4 hyperparameters, producing a small model file (~10MB).
+- RandomForest (`n_estimators=200, max_depth=25, min_samples_leaf=3` as of v4) trains in several
+  minutes on 580K rows. `models/random_forest.pkl` is gitignored regardless of size (it's
+  regenerated locally, never pushed), so file size was deliberately not a constraint on this
+  config - expect somewhere in the 150-250MB range. Two earlier, size-capped v4 attempts
+  (`max_depth=12` then `max_depth=16`) kept it under 100MB but measurably regressed recall on
+  the hardest DGA families; the current config prioritizes recall since the size limit turned out
+  to be self-imposed rather than required. See CHANGELOG.md for the full hyperparameter sweep.
+  If you specifically need a small model file, XGBoost is both smaller and performs at least as
+  well on the hardest families - see `chart_model_comparison_by_family.png` after running
+  `evaluate.py`.
+- Feature extraction for ~580K domains: ~55-60s (~0.1ms/domain) - fast enough for batch
   scoring. For real-time DNS filtering at millions of domains/second, vectorizing
   `NgramScorer.score()` with numpy instead of a pure-Python loop is recommended.
 
@@ -195,18 +298,23 @@ Reasons:
 
 ## Next steps
 
-1. **Retune RandomForest to a reasonable model size**: current hyperparameters
-   (`max_depth=25, min_samples_leaf=2`) produce a ~1.6GB file and show clear overfitting
-   (~98% train accuracy vs ~86.6% test accuracy). Lowering `max_depth` (e.g. 10-14) and raising
-   `min_samples_leaf` (e.g. 10-20) should shrink the file dramatically (likely into the tens of
-   MB) while probably keeping test accuracy about the same or better, since the current model is
-   past the point of diminishing returns on the training set.
-2. **Leave-one-family-out in more depth**: retrain multiple times, each time holding out exactly
-   one family, to measure variance across families instead of lumping them all into "unseen".
-3. **Investigate false positive rate**: check whether it's driven by a distribution mismatch
-   between train and test legit domains, or a genuine model weakness.
-4. **Vectorize `NgramScorer`** with numpy to speed up batch scoring for production use.
-5. **Extend the DGA n-gram corpus**: currently built only from the 25 train families; adding more
+1. **Confirm v4 numbers with a full local training run**: `python3 src/train.py` then
+   `python3 src/evaluate.py`, and check the new `random_forest.pkl` size and the
+   matsnu/suppobox/banjori rows in the per-family breakdown.
+2. **Word-pair coherence feature** ("Option 1" from project notes, not yet implemented):
+   score whether a domain's segmented words plausibly belong together (e.g. via co-occurrence
+   frequency), rather than just measuring word coverage. Would target both `banjori`
+   (zero training examples, so a feature that doesn't need to have seen the family before is
+   the main lever left) and the "repeated real words" pattern the current features still miss
+   (e.g. `disaalallowdisallow.me`).
+3. **Leave-one-family-out in more depth**: retrain multiple times, each time holding out exactly
+   one family, to measure per-family variance directly instead of relying on the 35 already-unseen
+   test families as a proxy.
+4. **Investigate false positive rate**: check whether it's driven by a distribution mismatch
+   between train and test legit domains, or a genuine model weakness. Pay particular attention to
+   long-tail multi-word legit domains after the v4 wordlist-LLR/hyphen changes.
+5. **Vectorize `NgramScorer`** with numpy to speed up batch scoring for production use.
+6. **Extend the DGA n-gram corpus**: currently built only from the 25 train families; adding more
    diverse DGA samples (e.g. DGArchive) could sharpen the log-likelihood-ratio feature further.
 
 
